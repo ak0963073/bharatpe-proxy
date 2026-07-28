@@ -1,11 +1,15 @@
 const express = require('express');
-const axios = require('axios');
-const app = express();
+const puppeteer = require('puppeteer-extra');
+const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 
+puppeteer.use(StealthPlugin());
+
+const app = express();
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 app.post('/', async (req, res) => {
+    let browser = null;
     try {
         const { merchantId, token } = req.body;
 
@@ -13,7 +17,6 @@ app.post('/', async (req, res) => {
             return res.status(400).json({ status: false, message: 'Missing merchantId or token' });
         }
 
-        // Current timestamp for today
         const now = Date.now();
         const startOfDay = new Date();
         startOfDay.setHours(0, 0, 0, 0);
@@ -23,31 +26,43 @@ app.post('/', async (req, res) => {
 
         const targetUrl = `https://payments-tesseract.bharatpe.in/api/v1/merchant/transactions?module=PAYMENT_QR&merchantId=${merchantId}&sDate=${sDate}&eDate=${eDate}&pageSize=10&pageCount=0&isFromOtDashboard=1`;
 
-        const response = await axios.get(targetUrl, {
-            headers: {
-                'Accept': 'application/json, text/javascript, */*; q=0.01',
-                'Accept-Language': 'en-US,en;q=0.9',
-                'Origin': 'https://enterprise.bharatpe.in',
-                'Referer': 'https://enterprise.bharatpe.in/',
-                'Token': token,
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-            },
-            timeout: 10000
+        browser = await puppeteer.launch({
+            headless: 'new',
+            args: [
+                '--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-dev-shm-usage',
+                '--disable-accelerated-2d-canvas',
+                '--disable-gpu'
+            ]
         });
 
-        return res.json(response.data);
+        const page = await browser.newPage();
+        
+        await page.setExtraHTTPHeaders({
+            'Token': token,
+            'Origin': 'https://enterprise.bharatpe.in',
+            'Referer': 'https://enterprise.bharatpe.in/'
+        });
+
+        const response = await page.goto(targetUrl, { waitUntil: 'networkidle2', timeout: 30000 });
+        const content = await page.evaluate(() => document.body.innerText);
+
+        await browser.close();
+
+        try {
+            const jsonResponse = JSON.parse(content);
+            return res.json(jsonResponse);
+        } catch (e) {
+            return res.status(500).json({ status: false, message: 'Invalid JSON response from target', raw: content });
+        }
 
     } catch (error) {
-        console.error('Proxy Error:', error.response ? error.response.data : error.message);
-        return res.status(500).json({ 
-            status: false, 
-            message: 'Proxy failed to fetch data',
-            error: error.response ? error.response.data : error.message 
-        });
+        if (browser) await browser.close();
+        console.error('Proxy Error:', error.message);
+        return res.status(500).json({ status: false, message: 'Proxy execution failed', error: error.message });
     }
 });
 
 const PORT = process.env.PORT || 10000;
-app.listen(PORT, () => {
-    console.log(`Proxy server running on port ${PORT}`);
-});
+app.listen(PORT, () => console.log(`Proxy running on port ${PORT}`));
